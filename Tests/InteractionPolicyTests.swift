@@ -7,6 +7,11 @@ enum InteractionPolicyTests {
         testHoverPolicy()
         testSwitcherPolicy()
         testSemanticVersion()
+        check(TitleBarPolicy.allows(role: "AXToolbar", subrole: "", offset: 45, toolbar: true))
+        check(!TitleBarPolicy.allows(role: "AXWindow", subrole: "", offset: 70, toolbar: false))
+        for role in ["AXButton", "AXRadioButton", "AXTextField", "AXWebArea", "AXLink"] {
+            check(!TitleBarPolicy.allows(role: role, subrole: "", offset: 15, toolbar: true))
+        }
         print("InteractionPolicyTests passed")
     }
 

@@ -33,6 +33,16 @@ xcrun swiftc \
   "$project_dir/WinMan/AppDelegate+HoverPreview.swift" \
   "$project_dir/WinMan/AppDelegate+Help.swift" \
   "$project_dir/WinMan/WindowSwitcher.swift" \
+  "$project_dir/WinMan/RemoteKeyboard.swift" \
+  "$project_dir/WinMan/RemoteModifiers.swift" \
+  "$project_dir/WinMan/RemoteDiagnostics.swift" \
+  "$project_dir/WinMan/RemoteKeySymbol.swift" \
+  "$project_dir/WinMan/RemoteMenu.swift" \
+  "$project_dir/WinMan/WinTrace.swift" \
+  "$project_dir/WinMan/SplitPolicy.swift" \
+  "$project_dir/WinMan/WindowArrangement.swift" \
+  "$project_dir/WinMan/DockGrouping.swift" \
+  "$project_dir/WinMan/SplitDock.swift" \
   "$project_dir/WinMan/Updater.swift" \
   -framework Cocoa \
   -framework SwiftUI \
@@ -42,3 +52,21 @@ xcrun swiftc \
   -framework ServiceManagement
 
 echo "Swift type check passed"
+
+xcrun swiftc \
+  "$project_dir/WinMan/RemoteKeyboard.swift" \
+  "$project_dir/WinMan/RemoteModifiers.swift" \
+  "$project_dir/WinMan/RemoteDiagnostics.swift" \
+  "$project_dir/WinMan/Localization.swift" \
+  "$project_dir/WinMan/WinTrace.swift" \
+  "$project_dir/Tests/RemoteKeyboardTests.swift" \
+  -o "$test_dir/RemoteKeyboardTests"
+"$test_dir/RemoteKeyboardTests"
+
+xcrun swiftc "$project_dir/WinMan/SplitPolicy.swift" "$project_dir/Tests/SplitPolicyTests.swift" \
+    -o "$test_dir/SplitPolicyTests"
+"$test_dir/SplitPolicyTests"
+
+xcrun swiftc -D ARRANGEMENT_GEOMETRY_ONLY "$project_dir/WinMan/WindowArrangement.swift" \
+    "$project_dir/Tests/WindowArrangementTests.swift" -o "$test_dir/WindowArrangementTests"
+"$test_dir/WindowArrangementTests"

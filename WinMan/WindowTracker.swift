@@ -94,7 +94,7 @@ class WindowTracker {
         // happen after registration. Small delay: kAXFocusedWindowAttribute
         // may not be set yet right at activation.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self, !self.isFocusTrackingSuppressed(for: bundleID) else { return }
+            guard let self, app.isActive, self.observedPID == app.processIdentifier, !self.isFocusTrackingSuppressed(for: bundleID) else { return }
             if let window = self.currentFocusedWindow(for: app) {
                 self.lastActiveWindows[bundleID] = window
                 WinManLog.tracker.debug("Tracked window for \(app.localizedName ?? bundleID, privacy: .public)")
@@ -194,7 +194,15 @@ class WindowTracker {
             WinManLog.tracker.debug("Focus change ignored (suppressed) for \(bundleID, privacy: .public)")
             return
         }
-        lastActiveWindows[bundleID] = window
+        var sourcePID: pid_t = 0
+        guard AXUIElementGetPid(window, &sourcePID) == .success, sourcePID == observedPID,
+              let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == sourcePID else { return }
+        // App-level AX notifications can carry the application itself.
+        guard let focused = currentFocusedWindow(for: app), windowID(focused) != nil else {
+            WinTrace.throttled("focus.unresolved","app=\(WinTrace.app(bundleID))",seconds:30)
+            return
+        }
+        lastActiveWindows[bundleID] = focused
         WinManLog.tracker.debug("Focus change tracked for \(bundleID, privacy: .public)")
     }
 
@@ -205,7 +213,11 @@ class WindowTracker {
 
     func lastActiveWindow(in windows: [AXUIElement], for app: NSRunningApplication) -> AXUIElement? {
         guard let lastWindow = lastActiveWindow(for: app) else { return nil }
-        return windows.first { isSameWindow($0, lastWindow) }
+        let match = windows.first { isSameWindow($0, lastWindow) }
+        if match == nil {
+            WinTrace.throttled("tracker.last_active.stale", "app=\(WinTrace.app(app.bundleIdentifier)) count=\(windows.count)", seconds: 30)
+        }
+        return match
     }
 
     func windowsInInteractionOrder(for app: NSRunningApplication) -> [AXUIElement] {

@@ -144,3 +144,15 @@ enum SemanticVersion {
     }
 }
 
+
+enum TitleBarPolicy {
+    static func allows(role: String, subrole: String, offset: CGFloat, toolbar: Bool) -> Bool {
+        guard offset >= 3, offset <= (toolbar ? 54 : 38) else { return false }
+        switch role {
+        case "AXWindow", "AXToolbar": return true
+        case "AXGroup": return subrole.isEmpty || subrole == "AXApplicationGroup"
+        case "AXStaticText": return toolbar || offset <= 26
+        default: return false
+        }
+    }
+}

@@ -5,6 +5,28 @@
 WinMan is a lightweight macOS menu bar utility that makes Dock icons behave
 more like buttons on the Windows taskbar.
 
+## Split Dock Icons
+
+Chrome is split by default. Split icons toggle individual windows without a hover panel. The first icon has no badge. Right-click a Chrome tile to open a regular window. Up to six additional tiles are shared across apps.
+
+Group icons when idle waits for keyboard and pointer inactivity, then uses native Dock drags to move verified WinMan tiles. The pointer may move briefly. Unused tiles are unpinned using the Dock menu. The option stops future automatic grouping when disabled. A hidden or locked Dock, or interrupted drag, may prevent grouping.
+
+Quit on a split icon requests closing its window. Shift-right-click the primary icon for the native menu. Option-double-click empty title bar space to fill the usable desktop or restore. Lists with multiple windows offer New Window. Arrange centers the group within 70% of usable width and height, subject to app minimum sizes.
+
+For grouped apps such as Finder, hover to see the list. A arranges one to four windows in an overlapping layout with exposed title bars. S minimizes all standard non-full-screen windows of that app. These shortcuts only work while the list is visible. Use 1–9 to open a row and Esc to dismiss the list.
+
+## Diagnostics
+
+Use Record Snapshot & Open Logs before restarting. Local UTC events in `~/Library/Logs/WinMan/events.log` report Dock health, focus, clicks, previews, window counts and helper lifecycle. Seven previous 2 MiB logs are retained. No titles, folder names, web content or typed text are included.
+
+## Remote Keyboard (formerly RemoteKeyPass)
+
+Enable **Remote Keyboard** in the WinMan menu and select **View → Keyboard Controls Remote Device** in Apple's Screen Sharing (English or Simplified Chinese menus). The keyboard icon indicates forwarding in a focused full-screen session. WinMan yields Option-Tab and preview digits. Leaving full screen, switching apps or entering secure input restores local handling.
+
+Caps Lock sends Control-Space by default. Enable Control-Shift-Space only if configured on the remote Mac. Right Command transitions are forwarded individually. Control-Option-Escape disables forwarding and leaves WinMan running. Preferences persist. WinMan defers to the standalone app if it is running.
+
+The menu opens `~/Library/Logs/RemoteKeyPass/session.log`. It contains states, counters and local input source change indicators, without typed content, hostnames or window titles. Delivery attempts do not confirm remote receipt. System keys or earlier listeners can still trigger local actions.
+
 ## Why WinMan Exists
 
 macOS has always approached window management very differently from Windows.
@@ -68,16 +90,11 @@ interaction for people who use both platforms and prefer direct window toggling.
 - macOS 13 Ventura or later.
 - Apple Silicon or Intel Mac.
 
-## Installation
+## Installation and updates
 
-Download the latest build from
-[GitHub Releases](https://github.com/ghbhiee/WinMan/releases), move
-`WinMan.app` to `/Applications`, and open it.
+[Download WinMan 1.4.0 universal DMG](https://github.com/ghbhiee/WinMan/releases/download/v1.4.0/WinMan-1.4.0-universal.dmg) and drag WinMan into Applications. Upgrade manually from public release 1.3.0 or earlier. From 1.4.0 onward, select **Check for Updates…** in the menu bar and confirm the installation.
 
-The current public build is signed with an Apple Development certificate but is
-not yet notarized with Developer ID. If macOS blocks the first launch, right-click
-`WinMan.app` in Finder and choose **Open**. The release script already supports
-notarization and stapling for a future Developer ID build.
+The app is self-signed with Hongbo Dev and has no Apple notarization. If macOS blocks first launch, verify the release source and SHA256SUMS.txt. If you trust the build, choose **Open Anyway** in System Settings → Privacy & Security.
 
 ## Permissions
 
@@ -86,7 +103,7 @@ WinMan uses the following macOS permissions:
 - Accessibility: required to inspect, minimize, and restore windows.
 - Automation: required to read Dock icon positions through System Events and to
   manage Finder windows.
-- Screen Recording: optional and used only for live window preview thumbnails.
+- Window lists do not require Screen Recording.
 
 The Bundle ID is fixed at `com.winman.app`. Builds signed with the same Apple
 certificate keep a stable permission identity instead of receiving a new
@@ -124,12 +141,12 @@ WINMAN_NOTARY_PROFILE="notary-profile" \
 ## Privacy
 
 WinMan does not upload window titles, screenshots, or usage data, and it contains
-no analytics services. Window thumbnails are generated only in local memory.
+no analytics services. The compact list does not capture window images.
 The only network link in the application opens the GitHub project page.
 
 ## Known Limitations
 
-- Window-to-thumbnail association uses the private Accessibility symbol
+- Window identification uses the private Accessibility symbol
   `_AXUIElementGetWindow`, so the Mac App Store is not currently a target.
 - Some applications do not expose standard Accessibility window attributes.
   When an operation fails, WinMan passes the original Dock click back to macOS.

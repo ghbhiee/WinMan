@@ -30,6 +30,7 @@ final class WindowSwitcher {
     func begin(reversed: Bool) {
         guard AXIsProcessTrusted() else { return }
         entries = collectEntries()
+        WinTrace.record("switcher.begin", "count=\(entries.count)")
         guard !entries.isEmpty else { return }
         selectedIndex = SwitcherPolicy.initialIndex(count: entries.count, reversed: reversed)
         isActive = true
@@ -52,7 +53,9 @@ final class WindowSwitcher {
         // Alt-Tab picks one window: bring only that one forward.
         windowTracker.setLastActiveWindow(entry.window, for: entry.app)
         windowTracker.suppressFocusTracking(for: entry.app)
-        if !windowTracker.focusWindow(entry.window, app: entry.app) {
+        let focused = windowTracker.focusWindow(entry.window, app: entry.app)
+        WinTrace.record("switcher.commit", "app=\(WinTrace.app(entry.app.bundleIdentifier)) focused=\(focused)")
+        if !focused {
             NSSound.beep()
         }
     }

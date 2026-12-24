@@ -1,0 +1,45 @@
+import Foundation
+@main
+struct SplitPolicyTests {
+    static func main() {
+        typealias Key = SplitPolicy.Key
+        var policy = SplitPolicy()
+        let windows = (1...9).map { Key(app:"com.google.Chrome",pid:20,window:UInt32($0)) }
+        let finder = Key(app:"com.apple.finder",pid:21,window:8)
+        policy.update([windows[0],finder])
+        precondition(policy.slots.isEmpty && policy.primary.count == 1)
+        policy.update(Array(windows.prefix(3)))
+        precondition(policy.slots[0] == windows[1] && policy.slots[1] == windows[2])
+        policy.update([windows[2],windows[0],windows[1]])
+        precondition(policy.primary[windows[0].app] == windows[0] && policy.slots[0] == windows[1])
+        policy.update([windows[0],windows[2]])
+        precondition(policy.slots[1] == windows[2] && policy.slots.count == 1)
+        policy.update([windows[2]])
+        precondition(policy.slots.isEmpty && policy.primary[windows[2].app] == windows[2])
+        policy.update(windows)
+        precondition(policy.slots.count == 6)
+        policy.update([Key(app:"com.google.Chrome",pid:99,window:1)])
+        precondition(policy.slots.isEmpty && policy.primary["com.google.Chrome"]?.pid == 99)
+        policy.update([])
+        precondition(policy.slots.isEmpty && policy.primary.isEmpty)
+        let other = Key(app: "other", pid: 22, window: 42)
+        let other2 = Key(app: "other", pid: 22, window: 43)
+        policy.update([other, other2, windows[0]], reserveBlue: true)
+        precondition(policy.slots[0] == nil && policy.slots[1] == other2)
+        policy.update([other, other2] + Array(windows.prefix(3)), reserveBlue: true)
+        precondition(policy.slots[0] == windows[1] && policy.slots[2] == windows[2])
+        policy.update([windows[1],windows[2]], reserveBlue: true)
+        precondition(policy.primary[SplitPolicy.chrome] == windows[1] && policy.slots[0] == windows[2])
+        policy.update([windows[1]], reserveBlue: true)
+        precondition(policy.slots[0] == nil)
+        let trio = Array(windows.prefix(3))
+        policy.update([],reserveBlue:true)
+        policy.update(trio,reserveBlue:true)
+        precondition(policy.slots[1] == windows[2])
+        policy.update([windows[0],windows[2]],reserveBlue:true)
+        precondition(policy.slots == [0: windows[2]])
+        policy.update(trio,reserveBlue:true)
+        precondition(Set(policy.slots.values) == Set(trio.dropFirst()))
+        print("SplitPolicyTests passed")
+    }
+}

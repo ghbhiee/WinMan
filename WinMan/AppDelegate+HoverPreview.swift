@@ -9,6 +9,7 @@ extension AppDelegate {
         if previewPanel?.isVisible == true {
             WinManLog.app.debug("[hover] dismiss (\(reason, privacy: .public))")
         }
+        if previewPanel?.isVisible == true { WinTrace.record("preview.dismiss") }
         previewPanel?.dismiss()
         previewDockItem = nil
         previewItems = []
@@ -34,7 +35,7 @@ extension AppDelegate {
               let app = previewApp,
               number >= 1, number <= previewItems.count else { return false }
         let item = previewItems[number - 1]
-        WinManLog.app.debug("[hotkey] \(number) → \(item.title, privacy: .public)")
+        WinTrace.record("preview.select", "app=\(WinTrace.app(app.bundleIdentifier))")
         suppressPreviewAfterAction(for: 1.0)
         selectPreviewWindow(item.element, app: app)
         return true
@@ -62,6 +63,11 @@ extension AppDelegate {
         // Only a pointer that is actually heading into the row gets the
         // fly-over allowance; sliding sideways along the Dock means leaving.
         let flyingOver = hitUnderRow && delegate.isPointerHeadingIntoRow()
+        if let hitItem, let id = hitItem.bundleID, (id.hasPrefix("com.winman.tile.") || delegate.splitDock.selected.contains(id)),
+           delegate.previewPanel?.isVisible == true, !flyingOver {
+            delegate.suppressPreviewAfterAction(for: 0)
+            return
+        }
         let response = HoverPolicy.response(
             hitItemIdentity: hitItem?.identity,
             hitItemIsManaged: hitItem.map(delegate.isManaged) ?? false,
@@ -235,17 +241,17 @@ extension AppDelegate {
         )
     }
 
-    func showPreview(for dockItem: DockItem) {
+    func showPreview(for dockItem: DockItem, settleAttempts: Int = 0) {
         guard isPreviewEnabled, isManaged(dockItem) else { return }
 
-        let apps = NSWorkspace.shared.runningApplications
-        guard let app = apps.first(where: { self.matches(app: $0, dockItem: dockItem) }) else { return }
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { matches(app:$0,dockItem:dockItem) }) else { return }
 
         // Main-thread-only reads, captured before going to the background.
         let tracker = windowTracker
         let lastActive = tracker.lastActiveWindow(for: app)
-        let minimum = minimumPreviewWindowCount
-        let canCapture = CGPreflightScreenCaptureAccess()
+        let refreshing = previewPanel?.isVisible == true && previewDockItem?.identity == dockItem.identity
+        let minimum = refreshing ? 1 : minimumPreviewWindowCount
+        let expected = refreshing ? previewItems.count : 0
         let screens = NSScreen.screens.map { screen -> (frame: CGRect, name: String, isBuiltin: Bool) in
             let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
                 .map { CGDirectDisplayID($0.uint32Value) }
@@ -261,8 +267,25 @@ extension AppDelegate {
             // Fixed order (creation order) so cards never shuffle; the
             // last-active window — what a Dock click toggles — is flagged.
             let axWindows = tracker.standardWindowsInStableOrder(for: app)
+            if settleAttempts > 0, axWindows.count < expected {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    guard let self else { return }
+                    self.finishPendingPreview(dockItem)
+                    guard self.previewPanel?.isVisible == true,
+                          self.previewDockItem?.identity == dockItem.identity,
+                          self.hoveredDockItem?.identity == dockItem.identity else { return }
+                    self.showPreview(for: dockItem, settleAttempts: settleAttempts - 1)
+                }
+                return
+            }
             guard axWindows.count >= minimum else {
-                DispatchQueue.main.async { self?.finishPendingPreview(dockItem) }
+                WinTrace.throttled("preview.insufficient", "app=\(WinTrace.app(app.bundleIdentifier)) count=\(axWindows.count) minimum=\(minimum)", seconds: 30)
+                DispatchQueue.main.async {
+                    self?.finishPendingPreview(dockItem)
+                    if refreshing, self?.previewDockItem?.identity == dockItem.identity {
+                        self?.dismissPreview(reason: "empty")
+                    }
+                }
                 return
             }
             let lastActiveInList = lastActive.flatMap { last in
@@ -283,19 +306,13 @@ extension AppDelegate {
                     let pointer = Unmanaged.passUnretained(axWindow).toOpaque()
                     itemID = "ax:\(UInt(bitPattern: pointer))"
                 }
-                var item = WindowPreviewItem(
+                let item = WindowPreviewItem(
                     id: itemID, element: axWindow, title: title,
-                    thumbnail: nil, isMinimized: minimized, windowID: wid,
+                    isMinimized: minimized, windowID: wid,
                     isLastActive: lastActiveInList.map { tracker.isSameWindow($0, axWindow) } ?? false,
                     screenLabel: wid.flatMap { screenLabels[$0] },
                     index: position + 1
                 )
-                if canCapture, !minimized, let wid {
-                    item.thumbnail = captureWindowThumbnail(
-                        windowID: wid,
-                        targetSize: CGSize(width: 156, height: 116)
-                    )
-                }
                 items.append(item)
             }
 
@@ -305,8 +322,10 @@ extension AppDelegate {
                 // The pointer may have moved on while the row was built.
                 guard self.isPreviewEnabled,
                       self.hoveredDockItem?.identity == dockItem.identity,
+                      self.isManaged(dockItem),
                       Date() >= self.suppressPreviewUntil else { return }
 
+                WinTrace.record("preview.show", "app=\(WinTrace.app(app.bundleIdentifier)) count=\(items.count) lastActiveMatched=\(lastActiveInList != nil)")
                 if self.previewPanel == nil { self.previewPanel = PreviewPanel() }
                 self.previewDockItem = dockItem
                 self.previewItems = items
@@ -314,6 +333,17 @@ extension AppDelegate {
 
                 self.previewPanel?.show(
                     for: app, windows: items, nearDockRect: dockItem.rect,
+                    onNewWindow: { [weak self] in
+                        guard let self, !app.isTerminated, self.previewItems.count > 1,
+                              self.previewApp?.processIdentifier == app.processIdentifier else { return }
+                        self.suppressPreviewAfterAction(for: 0.7)
+                        WindowCommand.newWindow(in: app)
+                    },
+                    onArrange: { [weak self] in self?.performListAction(arrange: true) },
+                    onMinimizeAll: { [weak self] in
+                        self?.minimizeAllFromPreview(app: app, dockItem: dockItem)
+                    },
+                    onDismiss: { [weak self] in self?.suppressPreviewAfterAction(for: 0.5) },
                     onSelect: { [weak self] element, app in
                         self?.selectPreviewWindow(element, app: app)
                     },
@@ -363,7 +393,52 @@ extension AppDelegate {
         return labels
     }
 
-    /// Minimize (or restore, if already minimized) a window from its card,
+    private func refreshList(for dockItem: DockItem, app: NSRunningApplication, settleAttempts: Int = 0) {
+        guard previewPanel?.isVisible == true, previewDockItem?.identity == dockItem.identity,
+              previewApp?.processIdentifier == app.processIdentifier else { return }
+        if app.isTerminated { dismissPreview(reason: "terminated"); return }
+        showPreview(for: dockItem, settleAttempts: settleAttempts)
+    }
+
+    func performListAction(arrange: Bool) {
+        guard let app = previewApp, !app.isTerminated, let dockItem = previewDockItem,
+              previewPanel?.isVisible == true, isManaged(dockItem) else { return }
+        if !arrange { minimizeAllFromPreview(app: app, dockItem: dockItem); return }
+        guard (1...4).contains(previewItems.count), let screen = previewPanel?.screen,
+              let primary = NSScreen.screens.first?.frame else { return }
+        let area = ScreenGeometry.appKitRect(fromQuartz: screen.visibleFrame, primaryScreenFrame: primary)
+            .insetBy(dx: 18, dy: 18)
+        let windows = previewItems.map(\.element)
+        let tracker = windowTracker
+        suppressPreviewAfterAction(for: 0.7)
+        previewBuildQueue.async {
+            let count = WindowArrangement.arrange(windows, app: app, tracker: tracker, area: area)
+            WinTrace.record("preview.arrange","app=\(WinTrace.app(app.bundleIdentifier)) count=\(count)")
+            if count == 0 { DispatchQueue.main.async { NSSound.beep() } }
+        }
+    }
+
+    private func minimizeAllFromPreview(app: NSRunningApplication, dockItem: DockItem) {
+        let tracker = windowTracker
+        tracker.suppressFocusTracking(for: app, interval: 2)
+        // Refresh the window set in case it changed while the panel was visible.
+        previewBuildQueue.async { [weak self] in
+            let windows = tracker.standardWindowsInStableOrder(for: app)
+            var requested = 0, succeeded = 0
+            for window in windows where !tracker.isMinimized(window) && !tracker.isFullscreen(window) {
+                requested += 1
+                if tracker.minimizeWindow(window) { succeeded += 1 }
+            }
+            WinTrace.record("preview.minimize_all", "app=\(WinTrace.app(app.bundleIdentifier)) requested=\(requested) ok=\(succeeded)")
+            let failed = requested != succeeded
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                if failed { NSSound.beep() }
+                self?.refreshList(for: dockItem, app: app, settleAttempts: 7)
+            }
+        }
+    }
+
+    /// Minimize (or restore, if already minimized) a window from its row,
     /// then refresh the row so the card reflects the new state.
     private func toggleMinimizeFromPreview(_ item: WindowPreviewItem, app: NSRunningApplication, dockItem: DockItem) {
         windowTracker.setLastActiveWindow(item.element, for: app)
@@ -371,12 +446,13 @@ extension AppDelegate {
         let handled = item.isMinimized
             ? windowTracker.focusWindow(item.element, app: app)
             : windowTracker.minimizeWindow(item.element)
+        WinTrace.record("preview.toggle.result", "app=\(WinTrace.app(app.bundleIdentifier)) handled=\(handled)")
         guard handled else {
             NSSound.beep()
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.showPreview(for: dockItem)
+            self?.refreshList(for: dockItem, app: app)
         }
     }
 
@@ -400,22 +476,12 @@ extension AppDelegate {
         isSingleWindowPreviewEnabled ? 1 : 2
     }
 
-    /// Close a window from its preview thumbnail, then refresh the panel with
-    /// the surviving windows (or dismiss it when too few remain).
     private func closeWindowFromPreview(_ item: WindowPreviewItem, app: NSRunningApplication, dockItem: DockItem) {
-        guard windowTracker.closeWindow(item.element) else {
-            NSSound.beep()
-            return
-        }
-        // Give the app a moment to tear the window down before re-enumerating.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self else { return }
-            let remaining = self.windowTracker.standardWindowsInInteractionOrder(for: app)
-            if remaining.count >= self.minimumPreviewWindowCount {
-                self.showPreview(for: dockItem)
-            } else {
-                self.dismissPreview()
-            }
+        let handled = windowTracker.closeWindow(item.element)
+        WinTrace.record("preview.close", "app=\(WinTrace.app(app.bundleIdentifier)) ok=\(handled)")
+        guard handled else { NSSound.beep(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.refreshList(for: dockItem, app: app)
         }
     }
 }

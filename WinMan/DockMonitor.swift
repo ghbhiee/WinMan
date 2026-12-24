@@ -30,6 +30,7 @@ class DockMonitor: ObservableObject {
     @Published private(set) var isAvailable = false
     @Published private(set) var lastError: String?
 
+    private var refreshQueued = false
     private var isFetching = false
     private var lastRefreshStartedAt = Date.distantPast
 
@@ -74,7 +75,7 @@ class DockMonitor: ObservableObject {
             return
         }
 
-        guard !isFetching else { return }
+        guard !isFetching else { if force { refreshQueued = true }; return }
         guard force || Date().timeIntervalSince(lastRefreshStartedAt) >= 0.5 else { return }
 
         isFetching = true
@@ -83,9 +84,18 @@ class DockMonitor: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isFetching = false
+                defer {
+                    if self.refreshQueued {
+                        self.refreshQueued = false
+                        self.sync(force: true)
+                    }
+                }
 
                 switch result {
                 case .success(let items):
+                    if !self.isAvailable || self.items.count != items.count {
+                        WinTrace.record("dock.refresh","count=\(items.count) recovered=\(!self.isAvailable)")
+                    }
                     self.items = items
                     self.expandedDockBounds = items
                         .reduce(CGRect.null) { $0.union($1.rect) }
@@ -94,7 +104,10 @@ class DockMonitor: ObservableObject {
                     self.lastError = nil
                     WinManLog.dock.debug("Updated \(items.count) dock items")
                 case .failure(let error):
+                    WinTrace.throttled("dock.refresh.failed", "available=\(self.isAvailable)", seconds: 30)
                     self.isAvailable = false
+                    self.items = []
+                    self.expandedDockBounds = .null
                     self.lastError = error.localizedDescription
                     WinManLog.dock.error("\(error.localizedDescription, privacy: .public)")
                 }

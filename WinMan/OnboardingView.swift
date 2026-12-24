@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Cocoa
 import ApplicationServices
@@ -16,7 +17,6 @@ enum PermissionProbe {
 
 struct OnboardingView: View {
     @State private var axGranted = AXIsProcessTrusted()
-    @State private var screenGranted = CGPreflightScreenCaptureAccess()
 
     let openSecurityPane: (String) -> Void
     let onDone: () -> Void
@@ -48,20 +48,6 @@ struct OnboardingView: View {
                 }
             }
 
-            permissionRow(
-                granted: screenGranted,
-                required: false,
-                title: tr("屏幕录制", "Screen Recording"),
-                detail: tr("可选，仅用于悬停预览中的实时窗口缩略图；授权后需重新打开 WinMan。",
-                           "Optional; only for live window thumbnails in hover previews. Relaunch WinMan after granting.")
-            ) {
-                Button(tr("申请", "Request")) {
-                    if !CGRequestScreenCaptureAccess() {
-                        openSecurityPane("Privacy_ScreenCapture")
-                    }
-                }
-            }
-
             Divider()
 
             HStack {
@@ -81,7 +67,6 @@ struct OnboardingView: View {
         .frame(width: 480)
         .onReceive(refresh) { _ in
             axGranted = AXIsProcessTrusted()
-            screenGranted = CGPreflightScreenCaptureAccess()
         }
     }
 

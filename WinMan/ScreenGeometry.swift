@@ -39,15 +39,13 @@ enum ScreenGeometry {
         return distances.min(by: { $0.1 < $1.1 })?.0 ?? .bottom
     }
 
-    /// Width that exactly fits the card row: 176pt cards (160pt thumbnail +
-    /// 8pt card padding each side), 10pt spacing, 10pt horizontal padding on
-    /// each side — clamped to the screen so every card that fits is visible
-    /// without scrolling.
-    static func previewPanelWidth(windowCount: Int, screenWidth: CGFloat) -> CGFloat {
-        let contentWidth = CGFloat(windowCount) * 176
-            + CGFloat(max(0, windowCount - 1)) * 10
-            + 20
-        return min(contentWidth, max(200, screenWidth - 16))
+    static func listLayout(count: Int, screen: CGSize) -> (columns: Int, size: CGSize) {
+        let available = max(1, screen.width - 100)
+        let columns = min(3, max(1, Int(available / 330)), max(1, (count + 9) / 10))
+        let rows = max(1, (count + columns - 1) / columns)
+        let width = min(available, count <= 4 ? 420 : CGFloat(columns * 340 + 16))
+        let height = min(CGFloat(rows * 33 + 54 + (count > 1 ? 37 : 0)), max(90, screen.height - 180))
+        return (columns, CGSize(width: width, height: height))
     }
 
     static func previewFrame(

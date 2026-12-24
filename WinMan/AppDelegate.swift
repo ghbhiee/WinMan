@@ -18,7 +18,15 @@ struct WinManApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        MenuBarExtra("WinMan", systemImage: "rectangle.3.group") {
+        MenuBarExtra {
+            SplitMenu(split: appDelegate.splitDock)
+            RemoteMenu()
+            Button(tr("记录现场并打开日志", "Record Snapshot & Open Logs")) {
+                appDelegate.splitDock.snapshot()
+                WinTrace.flush()
+                NSWorkspace.shared.open(WinTrace.directory)
+            }
+            Divider()
             Button(tr("设置", "Settings")) { appDelegate.openSettings() }
             Button(tr("帮助", "Help")) { appDelegate.openHelp() }
             Button(tr("设置向导", "Setup Guide")) { appDelegate.openOnboarding() }
@@ -27,6 +35,8 @@ struct WinManApp: App {
             Button(tr("辅助功能设置", "Accessibility Preferences")) { appDelegate.openAccessibilityPreferences() }
             Divider()
             Button(tr("退出", "Quit")) { appDelegate.quit() }
+        } label: {
+            WinManMenuIcon()
         }
     }
 }
@@ -119,6 +129,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var helpWindow: NSWindow?
     var onboardingWindow: NSWindow?
 
+    lazy var splitDock = SplitDock(self)
+    var clickGeneration = 0
+    var pendingSplitMenu: (SplitPolicy.Key, CGPoint)?
+    var swallowFillMouseUp = false
+    let titleBarFill = TitleBarFill()
     let dockMonitor = DockMonitor()
     let windowTracker = WindowTracker()
     lazy var windowSwitcher = WindowSwitcher(windowTracker: windowTracker)
@@ -133,7 +148,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // AppDelegate+EventTap.swift, +HoverPreview.swift, and +Help.swift.
     var eventTapRetryWorkItem: DispatchWorkItem?
     let previewBuildQueue = DispatchQueue(
-        label: "com.winman.preview-thumbnails",
+        label: "com.winman.window-list",
         qos: .userInitiated
     )
     let githubURL = URL(string: "https://github.com/ghbhiee/WinMan")!
@@ -147,7 +162,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var managedBundleIDs: Set<String> = Set(ManagedApps.load())
 
     func isManaged(_ dockItem: DockItem) -> Bool {
-        dockItem.bundleID.map(managedBundleIDs.contains) ?? false
+        guard let id = dockItem.bundleID, !id.hasPrefix("com.winman.tile.") else { return false }
+        return managedBundleIDs.contains(id) && !splitDock.selected.contains(id)
     }
 
     func isManaged(_ app: NSRunningApplication) -> Bool {
@@ -222,13 +238,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             object: nil
         )
 
+        WinTrace.record("app.start","build=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "?") ax=\(AXIsProcessTrusted())")
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+                     NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.screensDidWakeNotification] {
+            center.addObserver(self,selector:#selector(workspaceTransition(_:)),name:name,object:nil)
+        }
         dockMonitor.startObserving()
         windowTracker.startTracking()
 
         setupEventTap()
+        RemoteKeyboard.shared.onTakeover = { [weak self] in
+            guard let self else { return }
+            if self.windowSwitcher.isActive { self.windowSwitcher.cancel() }
+            if self.previewPanel?.isVisible == true { self.suppressPreviewAfterAction(for: 1) }
+        }
+        RemoteKeyboard.shared.start()
+        splitDock.start()
+    }
+
+    @objc private func workspaceTransition(_ notification: Notification) {
+        WinTrace.record("workspace.transition", "kind=\(notification.name.rawValue)")
+        dockMonitor.sync(force:true)
+        if notification.name == NSWorkspace.didWakeNotification {
+            setupEventTap()
+            dismissPreview(reason:"wake")
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        splitDock.stop()
+        RemoteKeyboard.shared.stop()
+        WinTrace.record("app.stop")
+        WinTrace.flush()
         eventTapRetryWorkItem?.cancel()
         if let source = eventTapSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -262,6 +305,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         isSwitcherEnabled = Settings.bool("SwitcherEnabled", default: true)
         hoverDelay = Settings.hoverDelay
         managedBundleIDs = Set(ManagedApps.load())
+        splitDock.reload()
+        WinTrace.record("settings.changed","toggle=\(isToggleEnabled) preview=\(isPreviewEnabled) managed=\(managedBundleIDs.count)")
         WinManLog.app.info("Settings reloaded: toggle=\(self.isToggleEnabled) preview=\(self.isPreviewEnabled) switcher=\(self.isSwitcherEnabled) delay=\(self.hoverDelay) managed=\(self.managedBundleIDs.count)")
     }
 
@@ -272,12 +317,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         } else {
-            let hosting = NSHostingController(rootView: ContentView())
-            // The allowlist grows and shrinks; let the window follow content.
-            hosting.sizingOptions = .preferredContentSize
-            let window = NSWindow(contentViewController: hosting)
+            // Keep AppKit in charge of the frame. A preferred-size feedback loop
+            // between NSHostingView and NSWindow can abort during layout.
+            let hosting = NSHostingController(rootView: ScrollView {
+                ContentView().frame(maxWidth: .infinity, alignment: .leading)
+            })
+            hosting.sizingOptions = []
+            let height = min(560, (NSScreen.main?.visibleFrame.height ?? 800) - 80)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: height),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.contentViewController = hosting
+            window.setContentSize(NSSize(width: 480, height: height))
+            window.contentMinSize = NSSize(width: 440, height: 360)
             window.title = tr("WinMan 设置", "WinMan Settings")
-            window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()

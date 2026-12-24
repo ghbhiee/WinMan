@@ -96,14 +96,13 @@ struct ScreenGeometryTests {
     }
 
     private static func testPanelWidth() {
-        // 2 windows: 2*176 + 10 spacing + 20 padding
-        expect(ScreenGeometry.previewPanelWidth(windowCount: 2, screenWidth: 1920) == 382)
-        // 10 windows fit on a wide screen without scrolling
-        expect(ScreenGeometry.previewPanelWidth(windowCount: 10, screenWidth: 1920) == 1870)
-        // …but never wider than the screen minus margin
-        expect(ScreenGeometry.previewPanelWidth(windowCount: 20, screenWidth: 1920) == 1904)
-        // Narrow screen clamps to screen width minus margin
-        expect(ScreenGeometry.previewPanelWidth(windowCount: 4, screenWidth: 640) == 624)
+        let screen = CGSize(width: 1710, height: 1107)
+        let one = ScreenGeometry.listLayout(count: 1, screen: screen)
+        expect(one.columns == 1 && one.size == CGSize(width: 420, height: 87))
+        let many = ScreenGeometry.listLayout(count: 17, screen: screen)
+        expect(many.columns == 2 && many.size.height == 388)
+        let narrow = ScreenGeometry.listLayout(count: 54, screen: CGSize(width: 640, height: 480))
+        expect(narrow.columns == 1 && narrow.size.height == 300)
     }
 
     private static func testPlacementClamping() {

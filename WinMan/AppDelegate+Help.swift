@@ -103,52 +103,46 @@ extension AppDelegate {
 
         section(tr("单视图模式（白名单应用）", "Single-view mode (allowlisted apps)"))
         append(tr("""
-        对白名单里的应用（默认 Finder 和 Chrome，可在设置中增删），WinMan 把每个窗口
-        当作独立的「视图」来管理，像 Windows 任务栏一样：
-        • 鼠标停在 Dock 图标上即显示各窗口的预览，移到预览再点击即可打开该窗口；
-          预览已显示时滑到相邻图标会立即切换。点击卡片才会把窗口拉到前台。
-        • 打开或恢复某个窗口时，只有这个窗口会到前面，同应用的其他窗口留在原处，
-          不会被一起带出来。
-        • Dock 图标始终操作 WinMan 最近处理的那个窗口：最小化 A 之后再点，恢复的
-          一定是 A，不会变成同应用的其他窗口。
-        • 悬停缩略图时右上角出现「只留这个（最小化其他）」「最小化/恢复」「关闭」
-          三个按钮；按 Esc 关闭预览，按数字键 1–9 直接打开对应序号的窗口
-          （按键不会传给前台应用，光标和输入状态不受影响）。
-        • 蓝色标题 = 最近激活的窗口，即 Dock 点击的操作目标。
-        • 接了多台显示器时，缩略图左上角标注窗口所在的屏幕。
-        白名单之外的应用完全保持 macOS 原生行为，鼠标悬停不会有任何干扰。
+        • 悬停图标查看紧凑列表。点标题打开窗口，右侧按钮可最小化、恢复或关闭。
+        • 「全部最小化」只处理本应用的非全屏窗口。右键标题可选「只留此窗口」。
+        • 1–9 直接选择窗口，Esc 或右上角 × 收起列表。多显示器时标注副屏名。
+        • 两个以上窗口时，列表底部可新建窗口。排列范围为可用宽高的 70%，受应用最小尺寸限制。
+        • 拆分时右键「退出」只关闭对应窗口。按住 Shift 右键主图标可打开系统菜单。
+        • ⌥ 双击标题栏空白处铺满可用桌面，再次执行还原。
+        • 列表显示时按 A 错落排列 1–4 个窗口，按 S 全部最小化。
+        • 拆分图标不显示列表。右键 Chrome 图标可新建窗口。空闲时自动归组会短暂移动指针。
         """, """
-        For allowlisted apps (Finder and Chrome by default; edit the list in
-        Settings) WinMan treats every window as its own "view", like the
-        Windows taskbar:
-        • Hovering the Dock icon shows a preview of each window; move onto a
-          preview and click to open that window. With a preview already up,
-          sliding to a neighboring icon switches instantly.
-        • Opening or restoring a window brings only that window forward — the
-          app's other windows stay where they are.
-        • The Dock icon always acts on the window WinMan handled last: minimize
-          A, click again, and A comes back — never some other window.
-        • Hovering a card reveals keep-only-this (minimize the others),
-          minimize/restore, and close buttons; Esc closes the preview row and
-          digits 1–9 open the card with that number (the keystroke never
-          reaches the frontmost app, so its cursor and input are untouched).
-        • A blue title marks the last-active window — what a Dock click acts on.
-        • With several displays attached, each card notes which screen its
-          window is on.
-        Apps outside the allowlist keep native macOS behavior; hovering their
-        icons does nothing.
+        • Hover to list windows. Click a title to focus it, or use the row controls to minimize, restore or close.
+        • Minimize All affects only this app's non-full-screen windows. Right-click a title to keep only that window.
+        • Keys 1–9 select a window. Esc or the header × dismisses the list. Secondary display names appear inline.
+        • New Window appears for multiple windows. Arrange targets 70% of usable width and height, subject to app minimums.
+        • Quit on a split icon closes its window. Shift-right-click the primary icon for the system menu.
+        • Option-double-click empty title bar space to fill the desktop or restore.
+        • With the list visible, press A to arrange 1–4 windows or S to minimize all.
+        • Split icons skip the list. Right-click Chrome icons for New Window. Auto-grouping briefly moves the pointer.
+        """), font: .systemFont(ofSize: 13))
+
+        section(tr("远程键盘", "Remote Keyboard"))
+        append(tr("""
+        在苹果「屏幕共享」中启用「显示 → 键盘控制远程设备」，进入全屏并保持前台。
+        WinMan 图标变为键盘箭头时，⌥Tab 和预览数字键让给远端。Caps Lock 默认发送
+        ⌃空格。⌃⌥Esc 关闭转发，可从 WinMan 菜单的「远程键盘」重新启用。
+        诊断日志记录状态和计数，不保存输入内容。安全输入或离开全屏时恢复本地处理。
+        """, """
+        In Screen Sharing, enable View → Keyboard Controls Remote Device and enter full screen.
+        The keyboard icon indicates that WinMan yields ⌥Tab and preview digits to Screen Sharing.
+        Caps Lock sends ⌃Space by default. ⌃⌥Esc disables forwarding. Re-enable it in Remote Keyboard.
+        Diagnostics store states and counts only. Secure input or leaving full screen restores local handling.
         """), font: .systemFont(ofSize: 13))
 
         section(tr("权限", "Permissions"))
         append(tr("""
         • 辅助功能：必须，用于读取 Dock 图标位置以及读取和改变窗口状态。
-        • 屏幕录制：可选，仅用于显示实时窗口缩略图；拒绝后仍可使用窗口切换。
 
         如果点击没有反应，请先通过菜单栏的「设置向导」确认 WinMan 已授权。
         更换签名身份时可能需要最后重新授权一次；以后使用相同签名编译不会反复失效。
         """, """
         • Accessibility: required — reads Dock icon positions and manages windows.
-        • Screen Recording: optional — live window thumbnails only.
 
         If clicks do nothing, open the Setup Guide from the menu bar and confirm
         WinMan is authorized. A signing identity change may require one final
@@ -170,14 +164,12 @@ extension AppDelegate {
         append(tr("""
         • 菜单栏「检查更新…」可从 GitHub Releases 获取新版本并一键安装。
         • 权限正常但功能失效：退出并重新打开 WinMan。
-        • 只有缩略图不可见：检查屏幕录制权限。
         • Dock 移动、缩放或自动隐藏后：移动鼠标几秒，WinMan 会自动刷新图标位置。
         • 从 GitHub 首次下载的未公证版本：可在 Finder 中右键应用并选择“打开”。
         """, """
         • "Check for Updates…" in the menu bar fetches the latest GitHub
           release and installs it in place.
         • Permissions look fine but nothing happens: quit and reopen WinMan.
-        • Only thumbnails are missing: check Screen Recording permission.
         • After moving or resizing the Dock: move the mouse for a few seconds
           and WinMan refreshes icon positions automatically.
         • First launch of a non-notarized GitHub download: right-click the app

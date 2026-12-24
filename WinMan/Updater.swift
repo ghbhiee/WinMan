@@ -1,4 +1,5 @@
 import Cocoa
+import Security
 
 /// Manual "check for updates" against the GitHub Releases feed. Downloads the
 /// universal ZIP of a newer release, verifies its signature, swaps the bundle
@@ -30,7 +31,7 @@ final class Updater {
         guard !isBusy else { return }
         isBusy = true
 
-        var request = URLRequest(url: Self.latestReleaseAPI, timeoutInterval: 15)
+        var request = URLRequest(url: Self.latestReleaseAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
             DispatchQueue.main.async {
@@ -107,19 +108,22 @@ final class Updater {
         notice.addButton(withTitle: tr("好", "OK"))
         notice.runModal()
 
-        URLSession.shared.downloadTask(with: zipURL) { [weak self] tempURL, _, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isBusy = false
-                guard error == nil, let tempURL else {
-                    self.showError(tr("下载失败。", "Download failed."), detail: error?.localizedDescription)
-                    return
+        URLSession.shared.downloadTask(with: zipURL) { [weak self] tempURL, response, error in
+            guard let self else { return }
+            // URLSession removes its temporary file when this callback returns.
+            let result = Result { () throws -> URL in
+                if let error { throw error }
+                guard let tempURL, (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw URLError(.badServerResponse)
                 }
-                do {
-                    let staged = try self.stage(zipAt: tempURL)
-                    self.replaceAndRelaunch(with: staged)
-                } catch {
-                    self.showError(tr("更新包校验失败，已放弃安装。", "The update failed verification and was not installed."),
+                return try self.stage(zipAt: tempURL, version: version)
+            }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                switch result {
+                case .success(let app): self.replaceAndRelaunch(with: app)
+                case .failure(let error):
+                    self.showError(tr("下载或校验失败，已保留当前版本。", "Download or verification failed. Your version was kept."),
                                    detail: error.localizedDescription)
                 }
             }
@@ -128,40 +132,70 @@ final class Updater {
 
     /// Unpack the ZIP into a private temp dir and verify the bundle before
     /// anything touches the installed copy.
-    private func stage(zipAt zipURL: URL) throws -> URL {
+    func stage(zipAt zipURL: URL, version: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("winman-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: dir) } }
         let zipCopy = dir.appendingPathComponent("update.zip")
         try FileManager.default.moveItem(at: zipURL, to: zipCopy)
 
         try run("/usr/bin/ditto", ["-x", "-k", zipCopy.path, dir.path])
-        guard let app = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-            .first(where: { $0.pathExtension == "app" }) else {
-            throw UpdateError.noBundle
-        }
+        let app = dir.appendingPathComponent("WinMan.app")
+        guard let bundle = Bundle(url: app), app.resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().appendingPathComponent("WinMan.app").path
+        else { throw UpdateError.noBundle }
+        guard bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
+              bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,
+              SemanticVersion.compare(version,currentVersion) > 0 else { throw UpdateError.bundleMismatch }
         try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
-        let newBundleID = Bundle(url: app)?.bundleIdentifier
-        guard newBundleID == Bundle.main.bundleIdentifier else { throw UpdateError.bundleMismatch }
+        // Require the running build's designated requirement, including its signer.
+        var current: SecStaticCode?, candidate: SecStaticCode?, requirement: SecRequirement?
+        let flags = SecCSFlags()
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL,flags,&current) == errSecSuccess,
+              let current, SecCodeCopyDesignatedRequirement(current,flags,&requirement) == errSecSuccess,
+              let requirement, SecStaticCodeCreateWithPath(app as CFURL,flags,&candidate) == errSecSuccess,
+              let candidate, SecStaticCodeCheckValidity(candidate,flags,requirement) == errSecSuccess
+        else { throw UpdateError.signatureMismatch }
+        keep = true
         return app
     }
 
-    /// Hand the swap to a detached shell that waits for this process to exit,
-    /// replaces the bundle at its current location, and relaunches it.
+    static let swapScript = """
+    while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+    cd / || exit 1
+    /bin/mv "$2" "$3/previous.app" || { /usr/bin/open "$2"; exit 1; }
+    if /bin/mv "$3/new.app" "$2" && /usr/bin/open "$2"; then
+        /bin/rm -rf "$3"
+    else
+        if [ -e "$2" ]; then /bin/mv "$2" "$3/failed.app" || exit 1; fi
+        /bin/mv "$3/previous.app" "$2" && /usr/bin/open "$2"
+        exit 1
+    fi
+    """
+
     private func replaceAndRelaunch(with staged: URL) {
-        let dest = Bundle.main.bundleURL.path
-        let script = """
-        while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-        rm -rf "$3" && /usr/bin/ditto "$2" "$3" && /usr/bin/open "$3"
-        rm -rf "$(dirname "$2")"
-        """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script, "sh", String(ProcessInfo.processInfo.processIdentifier), staged.path, dest]
+        let dest = Bundle.main.bundleURL
+        let work = dest.deletingLastPathComponent().appendingPathComponent(".winman-update-" + UUID().uuidString)
+        let copy = work.appendingPathComponent("new.app")
+        defer { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
         do {
-            try process.run()
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            do {
+                try run("/usr/bin/ditto", [staged.path, copy.path])
+                try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", copy.path])
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", Self.swapScript, "sh", String(ProcessInfo.processInfo.processIdentifier), dest.path, work.path]
+                try process.run()
+            } catch {
+                try? FileManager.default.removeItem(at: work)
+                throw error
+            }
         } catch {
-            showError(tr("无法启动安装脚本。", "Could not start the installer."), detail: error.localizedDescription)
+            showError(tr("无法安装。请将应用移到可写的应用程序目录。", "Move WinMan to a writable Applications folder."),
+                      detail: error.localizedDescription)
             return
         }
         quitForInstall?()
@@ -170,11 +204,12 @@ final class Updater {
     // MARK: - Helpers
 
     private enum UpdateError: LocalizedError {
-        case noBundle, bundleMismatch, toolFailed(String, Int32)
+        case noBundle, bundleMismatch, signatureMismatch, toolFailed(String, Int32)
         var errorDescription: String? {
             switch self {
             case .noBundle: return "No .app bundle found in the archive."
-            case .bundleMismatch: return "The archive contains a different app."
+            case .bundleMismatch: return "Unexpected application or version."
+            case .signatureMismatch: return "The signing identity does not match this installation."
             case .toolFailed(let tool, let code): return "\(tool) exited with status \(code)."
             }
         }

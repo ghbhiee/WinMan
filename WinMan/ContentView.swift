@@ -1,9 +1,11 @@
+import Combine
 import SwiftUI
 import ApplicationServices
 import ServiceManagement
 import CoreGraphics
 
 struct ContentView: View {
+    @ObservedObject private var remote = RemoteKeyboard.shared
     @State private var isToggleEnabled: Bool = {
         UserDefaults.standard.object(forKey: "ToggleEnabled") == nil ? true
             : UserDefaults.standard.bool(forKey: "ToggleEnabled")
@@ -29,7 +31,6 @@ struct ContentView: View {
     }()
     @State private var loginItemMessage: String?
     @State private var accessibilityGranted = AXIsProcessTrusted()
-    @State private var screenCaptureGranted = CGPreflightScreenCaptureAccess()
 
     private let permissionRefresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
@@ -81,6 +82,8 @@ struct ContentView: View {
 
             Divider()
 
+            Toggle(tr("屏幕共享全屏时转发键盘", "Forward keys in full-screen Screen Sharing"), isOn: $remote.enabled)
+
             Toggle(tr("登录时自动启动 WinMan", "Launch WinMan at login"), isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { newValue in
                     updateLaunchAtLogin(newValue)
@@ -102,26 +105,12 @@ struct ContentView: View {
             }
             .font(.footnote)
 
-            HStack {
-                Text(tr("屏幕录制权限（窗口缩略图，可选）", "Screen Recording (thumbnails, optional)"))
-                Spacer()
-                if screenCaptureGranted {
-                    Text(tr("已授权", "Granted")).foregroundColor(.green)
-                } else {
-                    Button(tr("申请", "Request")) { _ = CGRequestScreenCaptureAccess() }
-                }
-            }
-            .font(.footnote)
-
-            Text(tr("WinMan 只需要辅助功能权限。屏幕录制仅用于窗口缩略图，授权后需重新打开 WinMan 生效。",
-                    "WinMan needs only Accessibility. Screen Recording only powers thumbnails; relaunch WinMan after granting it."))
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(tr("悬停显示紧凑窗口列表，无需屏幕录制权限。",
+                    "The compact window list does not require Screen Recording."))
+                .font(.footnote).foregroundColor(.secondary)
         }
         .padding()
-        .frame(width: 400)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             refreshPermissionStatus()
             let status = SMAppService.mainApp.status
@@ -138,7 +127,6 @@ struct ContentView: View {
 
     private func refreshPermissionStatus() {
         accessibilityGranted = AXIsProcessTrusted()
-        screenCaptureGranted = CGPreflightScreenCaptureAccess()
     }
 
     // MARK: - Single-view allowlist

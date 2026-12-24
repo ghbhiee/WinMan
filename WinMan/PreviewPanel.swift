@@ -6,7 +6,6 @@ struct WindowPreviewItem: Identifiable {
     let id: String
     let element: AXUIElement
     let title: String
-    var thumbnail: NSImage?
     var isMinimized: Bool
     var windowID: CGWindowID?
     /// The window a Dock click will act on — shown with a blue title.
@@ -26,6 +25,8 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
 }
 
 class PreviewPanel: NSPanel {
+    private var anchor: CGRect?
+    private var previousLayout: (columns: Int, size: CGSize)?
     private var hostingView: NSHostingView<PreviewPanelView>?
 
     init() {
@@ -48,6 +49,10 @@ class PreviewPanel: NSPanel {
         for app: NSRunningApplication,
         windows: [WindowPreviewItem],
         nearDockRect dockRect: NSRect,
+        onNewWindow: @escaping () -> Void,
+        onArrange: @escaping () -> Void,
+        onMinimizeAll: @escaping () -> Void,
+        onDismiss: @escaping () -> Void,
         onSelect: @escaping (AXUIElement, NSRunningApplication) -> Void,
         onCloseWindow: @escaping (WindowPreviewItem) -> Void,
         onMinimizeWindow: @escaping (WindowPreviewItem) -> Void,
@@ -66,13 +71,13 @@ class PreviewPanel: NSPanel {
             screenFrames: screenFrames
         ) else { return }
 
-        let panelWidth = ScreenGeometry.previewPanelWidth(
-            windowCount: windows.count,
-            screenWidth: screenFrame.width
-        )
-        // Height hugs the card row so the panel sits right against the Dock
-        // and the pointer's trip from icon to card is as short as possible.
-        let panelSize = CGSize(width: panelWidth, height: PreviewPanelView.height)
+        let fresh = ScreenGeometry.listLayout(count: windows.count, screen: screenFrame.size)
+        // Do not move the close buttons while clearing rows in the same column layout.
+        let layout = isVisible && anchor == dockRect && previousLayout?.columns == fresh.columns && (previousLayout?.size.height ?? 0) >= fresh.size.height
+            ? (previousLayout ?? fresh) : fresh
+        previousLayout = layout
+        anchor = dockRect
+        let panelSize = layout.size
         let frame = ScreenGeometry.previewFrame(
             panelSize: panelSize,
             dockRect: appKitDockRect,
@@ -82,8 +87,15 @@ class PreviewPanel: NSPanel {
         self.setFrame(frame, display: false)
 
         let view = PreviewPanelView(
+            columns: layout.columns,
+            name: app.localizedName ?? "",
+            finder: app.bundleIdentifier == "com.apple.finder",
+            onNewWindow: onNewWindow,
+            onArrange: onArrange,
+            onMinimizeAll: onMinimizeAll,
+            onDismiss: onDismiss,
             windows: windows,
-            appIcon: app.icon,
+
             onSelect: { element in onSelect(element, app) },
             onCloseWindow: onCloseWindow,
             onMinimizeWindow: onMinimizeWindow,
@@ -95,6 +107,7 @@ class PreviewPanel: NSPanel {
             hv.frame = NSRect(origin: .zero, size: frame.size)
         } else {
             let hv = FirstMouseHostingView(rootView: view)
+            hv.sizingOptions = []
             hv.frame = NSRect(origin: .zero, size: frame.size)
             self.contentView = hv
             self.hostingView = hv
@@ -110,152 +123,124 @@ class PreviewPanel: NSPanel {
 
 // MARK: - SwiftUI views
 
-/// A row of floating window cards — no shared backdrop, no panel chrome.
 struct PreviewPanelView: View {
-    /// Card (title 14 + 6 + thumbnail 120 + padding 16) plus 10pt row padding.
-    static let height: CGFloat = 176
-
+    let columns: Int
+    let name: String
+    let finder: Bool
+    let onNewWindow: () -> Void
+    let onArrange: () -> Void
+    let onMinimizeAll: () -> Void
+    let onDismiss: () -> Void
     let windows: [WindowPreviewItem]
-    let appIcon: NSImage?
     let onSelect: (AXUIElement) -> Void
     let onCloseWindow: (WindowPreviewItem) -> Void
     let onMinimizeWindow: (WindowPreviewItem) -> Void
     let onMinimizeOthers: (WindowPreviewItem) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(windows) { item in
-                    WindowThumbnailView(
-                        item: item,
-                        appIcon: appIcon,
-                        onCloseWindow: { onCloseWindow(item) },
-                        onMinimizeWindow: { onMinimizeWindow(item) },
-                        onMinimizeOthers: { onMinimizeOthers(item) }
-                    )
-                    .onTapGesture { onSelect(item.element) }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(String(windows.count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if (1...4).contains(windows.count) {
+                    Button(action: onArrange) {
+                        Label(tr("错落排列", "Arrange") + "  A", systemImage: "rectangle.on.rectangle")
+                            .font(.system(size: 12)).fixedSize()
+                    }.buttonStyle(.plain).help(tr("错落排列窗口，保留标题栏", "Stagger windows with accessible title bars"))
                 }
+                Button(action: onMinimizeAll) {
+                    Label(tr("全部最小化", "Minimize All") + "  S", systemImage: "minus.rectangle.on.rectangle")
+                        .font(.system(size: 12)).fixedSize()
+                }.buttonStyle(.plain).help(tr("最小化此应用的所有非全屏窗口", "Minimize all non-full-screen windows of this app"))
+                Divider().frame(height: 14)
+                ListAction(icon: "xmark", title: tr("收起列表", "Dismiss list"), action: onDismiss)
+            }.padding(.horizontal, 12).frame(height: 39)
+            Divider()
+            ScrollView(.vertical) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 1) {
+                    ForEach(windows) { item in
+                        WindowListRow(item: item, finder: finder, select: { onSelect(item.element) },
+                                      toggle: { onMinimizeWindow(item) }, close: { onCloseWindow(item) },
+                                      isolate: { onMinimizeOthers(item) })
+                    }
+                }.padding(.horizontal, 7).padding(.vertical, 6)
             }
-            .padding(10)
+            if windows.count > 1 {
+                Divider()
+                Button(action: onNewWindow) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "plus").font(.system(size: 13, weight: .medium))
+                        Text(tr("新建窗口", "New Window")).font(.system(size: 13))
+                        Spacer()
+                    }.padding(.horizontal, 16).frame(height: 36).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                .help(tr("在此应用中新建窗口", "Open a new window in this app"))
+            }
         }
-        .frame(height: Self.height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.12), lineWidth: 1))
     }
 }
 
-struct WindowThumbnailView: View {
+private struct WindowListRow: View {
     let item: WindowPreviewItem
-    let appIcon: NSImage?
-    let onCloseWindow: () -> Void
-    let onMinimizeWindow: () -> Void
-    let onMinimizeOthers: () -> Void
-    @State private var isHovered = false
+    let finder: Bool
+    let select, toggle, close, isolate: () -> Void
+    @State private var hovered = false
 
     var body: some View {
-        VStack(spacing: 6) {
-            // Title row: "N · title" on the left, monochrome controls on the
-            // right (hover-revealed). Blue title = last-active window, i.e.
-            // what a Dock click toggles.
-            HStack(spacing: 4) {
-                Text((item.index > 0 ? "\(item.index) · " : "") + (item.title.isEmpty ? "Window" : item.title))
-                    .font(.caption.weight(item.isLastActive || isHovered ? .semibold : .regular))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(item.isLastActive ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                Spacer(minLength: 0)
-                if isHovered {
-                    controlButton("rectangle.stack.badge.minus",
-                                  help: tr("只留这个窗口（最小化其他）", "Keep only this window (minimize others)"),
-                                  action: onMinimizeOthers)
-                    controlButton(item.isMinimized ? "arrow.up.right.square" : "minus.square",
-                                  help: item.isMinimized ? tr("恢复窗口", "Restore window") : tr("最小化窗口", "Minimize window"),
-                                  action: onMinimizeWindow)
-                    controlButton("xmark.square",
-                                  help: tr("关闭窗口", "Close window"),
-                                  action: onCloseWindow)
+        HStack(spacing: 2) {
+            Button(action: select) {
+                HStack(spacing: 6) {
+                    Text(item.index <= 9 ? String(item.index) : "").font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).frame(width: 12)
+                    Image(systemName: finder ? "folder.fill" : "macwindow")
+                        .foregroundColor(item.isMinimized ? .secondary : .accentColor)
+                    Text(item.title.isEmpty ? tr("窗口", "Window") : item.title)
+                        .font(.system(size: 13, weight: item.isLastActive ? .semibold : .regular))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if let label = item.screenLabel {
+                        Text(label).lineLimit(1).font(.caption2).frame(maxWidth: 65).foregroundStyle(.secondary)
+                    }
                 }
-            }
-            .frame(width: 160, height: 16)
-
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isHovered
-                          ? Color.accentColor.opacity(0.18)
-                          : Color(nsColor: .windowBackgroundColor).opacity(0.5))
-                    .frame(width: 160, height: 120)
-
-                if let thumb = item.thumbnail {
-                    Image(nsImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 156, height: 116)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .frame(width: 160, height: 120)
-                } else if let icon = appIcon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 56, height: 56)
-                        .opacity(0.45)
-                        .frame(width: 160, height: 120)
-                }
-
-                // Secondary display the window lives on (built-in shows nothing)
-                if let label = item.screenLabel {
-                    Text(label)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(.thinMaterial))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: 150, alignment: .leading)
-                        .padding(4)
-                }
-            }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isHovered ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 2)
-        )
-        .shadow(radius: 8, y: 3)
-        .scaleEffect(isHovered ? 1.02 : 1.0)
-        .animation(.easeInOut(duration: 0.12), value: isHovered)
-        .onHover { hovering in isHovered = hovering }
-    }
-
-    /// Single-weight line icon, secondary until hovered — one visual family.
-    private func controlButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 16, height: 16)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(item.title)
+            .contextMenu {
+                Button(tr("只留此窗口", "Keep Only This Window"), action: isolate)
+                Button(item.isMinimized ? tr("恢复", "Restore") : tr("最小化", "Minimize"), action: toggle)
+                Button(tr("关闭窗口", "Close Window"), action: close)
+            }
+            ListAction(icon: item.isMinimized ? "arrow.up.right.square" : "minus",
+                       title: item.isMinimized ? tr("恢复", "Restore") : tr("最小化", "Minimize"), action: toggle)
+            ListAction(icon: "xmark.circle", title: tr("关闭窗口", "Close Window"), destructive: true, action: close)
         }
-        .buttonStyle(.plain)
-        .help(help)
+        .padding(.leading, 6).padding(.trailing, 4).frame(height: 32)
+        .background(hovered ? Color.primary.opacity(0.09) : (item.isLastActive ? Color.accentColor.opacity(0.13) : .clear),
+                    in: RoundedRectangle(cornerRadius: 7))
+        .onHover { hovered = $0 }
     }
 }
 
-// MARK: - Thumbnail capture
-
-func captureWindowThumbnail(windowID: CGWindowID, targetSize: CGSize) -> NSImage? {
-    guard let cgImage = CGWindowListCreateImage(
-        .null,
-        .optionIncludingWindow,
-        windowID,
-        [.boundsIgnoreFraming, .shouldBeOpaque]
-    ) else { return nil }
-
-    if cgImage.width < 4 || cgImage.height < 4 { return nil }
-
-    let rep = NSBitmapImageRep(cgImage: cgImage)
-    let result = NSImage(size: targetSize)
-    result.addRepresentation(rep)
-    return result
+private struct ListAction: View {
+    let icon: String
+    let title: String
+    var destructive = false
+    let action: () -> Void
+    @State private var hovered = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 13, weight: .medium))
+                .foregroundColor(hovered ? (destructive ? .red : .primary) : .secondary)
+                .frame(width: 24, height: 24)
+                .background(hovered ? Color.primary.opacity(0.09) : .clear, in: Circle())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title).accessibilityLabel(title)
+        .onHover { hovered = $0 }
+    }
 }

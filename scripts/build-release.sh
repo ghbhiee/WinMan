@@ -44,9 +44,12 @@ ditto "$app_path" "$dist_dir/$app_name.app"
 package_release() {
   rm -f "$zip_path" "$dmg_path"
   ditto -c -k --sequesterRsrc --keepParent "$dist_dir/$app_name.app" "$zip_path"
+  mkdir -p "$build_dir/installer"
+  ditto "$dist_dir/$app_name.app" "$build_dir/installer/$app_name.app"
+  ln -sfn /Applications "$build_dir/installer/Applications"
   hdiutil create \
     -volname "$app_name" \
-    -srcfolder "$dist_dir/$app_name.app" \
+    -srcfolder "$build_dir/installer" \
     -ov \
     -format UDZO \
     "$dmg_path"
